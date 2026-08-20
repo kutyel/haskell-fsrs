@@ -8,7 +8,7 @@ do: `7.x.y` implements FSRS-7.
 
 ## Unreleased
 
-## 7.0.0
+## 7.0.0 - 2026-08-20
 
 Initial release: FSRS-7.
 

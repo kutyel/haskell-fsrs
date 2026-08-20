@@ -19,7 +19,7 @@
 -- +-----------+------------------------------------------------------------+
 --
 -- The two stability blocks have identical shapes, which is why
--- 'longTermWeights' and 'shortTermWeights' both produce a 'StabilityWeights'.
+-- 'longTermWeights' and 'shortTermWeights' both produce a t'StabilityWeights'.
 module FSRS.Parameters
   ( -- * Parameters
     Parameters
