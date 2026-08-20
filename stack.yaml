@@ -1,0 +1,5 @@
+# Stackage LTS 24.55 ships GHC 9.10.2.
+resolver: lts-24.55
+
+packages:
+  - .
