@@ -110,7 +110,8 @@ REVIEW_SEQUENCES = [
 ]
 
 
-def main():
+def render():
+    """Build the contents of GoldenData.hs and return it as a string."""
     lines = []
     add = lines.append
 
@@ -311,17 +312,14 @@ def main():
             )
     emit_list(add, "goldenReplayVectors", rows)
 
-    with open(OUT, "w") as fh:
-        fh.write("\n".join(lines).rstrip() + "\n")
-
-    total = (
-        len(goldenish(lines))
-    )
-    print(f"wrote {OUT} ({len(lines)} lines, {total} vectors)")
+    return "\n".join(lines).rstrip() + "\n"
 
 
-def goldenish(lines):
-    return [line for line in lines if line.startswith("  [ ") or line.startswith("  , ")]
+def main(out=OUT):
+    text = render()
+    with open(out, "w") as fh:
+        fh.write(text)
+    print(f"wrote {out} ({len(text.splitlines())} lines)")
 
 
 def emit_list(add, name, rows):

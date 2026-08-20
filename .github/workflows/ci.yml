@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  haskell:
+    name: stack build & test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: setup
+        uses: haskell-actions/setup@v2
+        with:
+          enable-stack: true
+          stack-no-global: true
+          stack-version: latest
+
+      # Stack installs the snapshot's GHC itself. That, plus building the
+      # dependencies, is the slow part, and it only changes when the snapshot
+      # does — so the key is the lock file rather than the sources.
+      - name: Cache the Stack root
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.setup.outputs.stack-root }}
+          key: stack-${{ runner.os }}-${{ hashFiles('stack.yaml.lock', 'haskell-fsrs.cabal') }}
+          restore-keys: stack-${{ runner.os }}-
+
+      # --pedantic is -Wall -Werror. The package builds without a single
+      # warning today; this is what keeps it that way.
+      - name: Build
+        run: stack build --pedantic --test --no-run-tests
+
+      - name: Test
+        run: stack test --pedantic --test-arguments '--quickcheck-tests 2000'
+
+      - name: Run the demo
+        run: stack exec haskell-fsrs
+
+  reference:
+    name: python reference checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      # The golden vectors the Haskell suite is measured against are generated
+      # from this file, so it is worth checking before trusting anything
+      # downstream of it. Standard library only, no dependencies to install.
+      - name: Self-check the FSRS-7 reference
+        run: python3 reference/test_reference.py
+
+      # Not a `git diff`: exp and pow are not required to be correctly rounded,
+      # so the last bit of a literal can differ between the machine that
+      # generated the file and this one. The check is numeric for that reason.
+      - name: Check the committed golden vectors against the reference
+        run: python3 reference/check_golden.py

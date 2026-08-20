@@ -28,8 +28,10 @@ tested-with:        GHC == 9.10.3
 extra-source-files:
   README.md
   CHANGELOG.md
+  reference/check_golden.py
   reference/fsrs7_reference.py
   reference/gen_golden.py
+  reference/test_reference.py
 
 source-repository head
   type:     git

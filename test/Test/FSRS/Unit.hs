@@ -212,6 +212,18 @@ stateTests =
     , testCase "stability is clamped at the century mark" $
         memoryStability (nextMemoryState defaultParameters (Just (MemoryState 36500 1)) 36500 Easy)
           @?= stabilityMax
+    , testCase "repeated Good reviews converge on the Easy anchor" $
+        -- A Good review zeroes the rating delta, leaving only the 1% pull
+        -- towards the difficulty an Easy first review would have produced.
+        -- Iterating it therefore pins down which rating that anchor comes from.
+        mapM_
+          ( \start ->
+              close
+                ("limit from " <> show start)
+                (initialDifficulty defaultParameters Easy)
+                (iterate (\d -> nextDifficulty defaultParameters d Good) start !! 3000)
+          )
+          [difficultyMin, 5, difficultyMax]
     , testCase "an empty history has no state" $
         replayReviews defaultParameters [] @?= Nothing
     , testCase "a one-review history is a first review" $
