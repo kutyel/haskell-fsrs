@@ -12,7 +12,10 @@ module Test.FSRS.Gen
   , genStability
   , genDifficulty
   , genMemoryState
+  , genNaturalMemoryState
+  , genGrowableState
   , genElapsedDays
+  , genRetrievability
   , genDesiredRetention
   , genReviewHistory
   , genUTCTime
@@ -40,7 +43,7 @@ genParameters =
 genRandomParameters :: Gen Parameters
 genRandomParameters = do
   ws <- traverse choose parameterBounds
-  -- `clampParameters` only re-establishes the three ordering constraints; the
+  -- `clampParameters` only re-establishes the ordering constraints; the
   -- weights are already inside their individual bounds.
   case clampParameters ws of
     Right p -> pure p
@@ -67,8 +70,54 @@ genDifficulty =
     , (8, choose (difficultyMin, difficultyMax))
     ]
 
+-- | A whole memory state. The fast trace is usually a modest multiple of the
+-- slow one, as it is in practice, but sometimes wildly different so that
+-- nothing may assume a relationship between them.
 genMemoryState :: Gen MemoryState
-genMemoryState = MemoryState <$> genStability <*> genDifficulty
+genMemoryState = do
+  s <- genStability
+  d <- genDifficulty
+  sFast <-
+    frequency
+      [ (6, pure (clampStability (s * fastTraceRatio)))
+      , (2, (\k -> clampStability (s * k)) <$> choose (0.05, 20))
+      , (2, genStability)
+      ]
+  pure (MemoryState s d sFast)
+  where
+    clampStability = min stabilityMax . max stabilityMin
+
+-- | A state whose fast trace sits at exactly the ratio to the slow one that
+-- the model itself establishes for a new card.
+--
+-- Properties about what /more stability/ or /more difficulty/ does need this:
+-- the FSRS-7 curve weights its two components by their own stabilities, so for
+-- a wildly lopsided pair of traces those questions have no monotone answer —
+-- raising difficulty slows the slow component but also shifts mixture weight
+-- onto the fast one, and which effect wins depends on the ratio.
+genNaturalMemoryState :: Gen MemoryState
+genNaturalMemoryState = do
+  s <- choose (log naturalStabilityMin, log stabilityMax)
+  d <- genDifficulty
+  pure (naturalState (exp s) d)
+
+-- | A 'genNaturalMemoryState' together with a factor by which both of its
+-- traces can be multiplied without either leaving its range — so that scaling
+-- really does scale, instead of saturating one trace and skewing the ratio.
+genGrowableState :: Gen (MemoryState, Double)
+genGrowableState = do
+  growth <- exp <$> choose (1.0e-6, 5)
+  s <- choose (log naturalStabilityMin, log (stabilityMax / growth))
+  d <- genDifficulty
+  pure (naturalState (exp s) d, growth)
+
+-- | The smallest slow stability whose fast trace is still above the floor, so
+-- that the ratio is exact rather than clamped.
+naturalStabilityMin :: Stability
+naturalStabilityMin = stabilityMin / fastTraceRatio
+
+naturalState :: Stability -> Difficulty -> MemoryState
+naturalState s d = MemoryState s d (fastTraceRatio * s)
 
 -- | Anything from "the same instant" to ten years, log-uniform in between.
 genElapsedDays :: Gen Days
@@ -76,6 +125,16 @@ genElapsedDays =
   frequency
     [ (2, pure 0)
     , (8, exp <$> choose (log (1 / 86400), log 3650))
+    ]
+
+-- | Anything the forgetting curve could plausibly have returned, including the
+-- extremes it is rescaled into.
+genRetrievability :: Gen Retrievability
+genRetrievability =
+  frequency
+    [ (1, pure retrievabilityFloor)
+    , (1, pure (1 - retrievabilityFloor))
+    , (8, choose (retrievabilityFloor, 1 - retrievabilityFloor))
     ]
 
 genDesiredRetention :: Gen Retrievability

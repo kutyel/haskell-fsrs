@@ -1,5 +1,5 @@
 -- | Every function of the model, checked against vectors produced by the
--- pure-Python transcription of the upstream reference implementation.
+-- pure-Python transcription of the reference implementation.
 --
 -- The two implementations perform the same floating-point operations in the
 -- same order on the same libm, so agreement is expected to the last few bits;
@@ -36,9 +36,9 @@ tests =
     , testCase "the first golden parameter set is the default one" $
         take 1 goldenParameterSets @?= [parametersToList defaultParameters]
     , labelled "forgetting curve" goldenCurveVectors checkCurve
+    , labelled "fast-trace recall" goldenFastRecallVectors checkFastRecall
     , labelled "difficulty" goldenDifficultyVectors checkDifficulty
     , labelled "stability blocks" goldenHalfStabilityVectors checkHalfStability
-    , labelled "transition function" goldenTransitionVectors checkTransition
     , labelled "memory-state transition" goldenStepVectors checkStep
     , labelled "interval inversion" goldenIntervalVectors checkInterval
     , labelled "replayed review histories" goldenReplayVectors checkReplay
@@ -59,6 +59,10 @@ ratingAt n = case ratingFromInt n of
   Just r -> r
   Nothing -> error ("golden vector has a bad rating: " <> show n)
 
+-- | The vectors spell states out as @(S, D, S_fast)@ triples.
+stateOf :: (Double, Double, Double) -> MemoryState
+stateOf (s, d, sFast) = MemoryState s d sFast
+
 close :: Double -> String -> Double -> Double -> Assertion
 close t label expected actual =
   unless (approxEqual t t actual expected) $
@@ -71,17 +75,28 @@ close t label expected actual =
         <> "\n  relative error: "
         <> show (relativeError actual expected)
 
+closeState :: Double -> String -> (Double, Double, Double) -> MemoryState -> Assertion
+closeState t label (s, d, sFast) actual = do
+  close t (label <> " [stability]") s (memoryStability actual)
+  close t (label <> " [difficulty]") d (memoryDifficulty actual)
+  close t (label <> " [fast stability]") sFast (memoryStabilityFast actual)
+
 checkCurve :: CurveVector -> Assertion
 checkCurve v =
   close tol (show v) (cvRetrievability v) $
-    retrievability (paramsAt (cvParams v)) (cvElapsedDays v) (cvStability v)
+    retrievability (paramsAt (cvParams v)) (cvElapsedDays v) (stateOf (cvState v))
+
+checkFastRecall :: FastRecallVector -> Assertion
+checkFastRecall v =
+  close tol (show v) (frRecall v) $
+    fastTraceRetrievability (paramsAt (frParams v)) (frElapsedDays v) (frStabilityFast v)
 
 checkDifficulty :: DifficultyVector -> Assertion
 checkDifficulty v =
   close tol (show v) (dvNextDifficulty v) $
     case dvDifficulty v of
       Nothing -> initialDifficulty params rating
-      Just d -> nextDifficulty params d rating
+      Just d -> nextDifficulty params d (dvRetrievability v) rating
   where
     params = paramsAt (dvParams v)
     rating = ratingAt (dvRating v)
@@ -91,43 +106,31 @@ checkHalfStability v =
   close tol (show v) (hsNextStability v) $
     stabilityAfterReview
       block
-      (MemoryState (hsStability v) (hsDifficulty v))
+      (hsStability v)
+      (hsDifficulty v)
       (hsRetrievability v)
       (ratingAt (hsRating v))
   where
     params = paramsAt (hsParams v)
-    block = (if hsLongTerm v then longTermWeights else shortTermWeights) params
-
-checkTransition :: TransitionVector -> Assertion
-checkTransition v =
-  close tol (show v) (tvCoefficient v) $
-    transitionCoefficient (paramsAt (tvParams v)) (tvElapsedDays v)
+    block = (if hsSlowTrace v then slowTraceWeights else fastTraceWeights) params
 
 checkStep :: StepVector -> Assertion
-checkStep v = do
-  close tol (show v <> " [stability]") expectedS (memoryStability actual)
-  close tol (show v <> " [difficulty]") expectedD (memoryDifficulty actual)
-  where
-    (expectedS, expectedD) = svNextState v
-    actual =
-      nextMemoryState
-        (paramsAt (svParams v))
-        (uncurry MemoryState <$> svState v)
-        (svElapsedDays v)
-        (ratingAt (svRating v))
+checkStep v = closeState tol (show v) (svNextState v) $
+  nextMemoryState
+    (paramsAt (svParams v))
+    (stateOf <$> svState v)
+    (svElapsedDays v)
+    (ratingAt (svRating v))
 
 checkInterval :: IntervalVector -> Assertion
 checkInterval v =
   close intervalTol (show v) (ivInterval v) $
-    nextIntervalDays (paramsAt (ivParams v)) (ivDesiredRetention v) (ivStability v)
+    nextIntervalDays (paramsAt (ivParams v)) (ivDesiredRetention v) (stateOf (ivState v))
 
 checkReplay :: ReplayVector -> Assertion
 checkReplay v = case replayReviews params reviews of
   Nothing -> assertFailure (show v <> ": replayReviews returned Nothing")
-  Just actual -> do
-    close tol (show v <> " [stability]") expectedS (memoryStability actual)
-    close tol (show v <> " [difficulty]") expectedD (memoryDifficulty actual)
+  Just actual -> closeState tol (show v) (rvFinalState v) actual
   where
     params = paramsAt (rvParams v)
     reviews = [(dt, ratingAt g) | (dt, g) <- rvReviews v]
-    (expectedS, expectedD) = rvFinalState v

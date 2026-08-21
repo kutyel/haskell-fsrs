@@ -90,7 +90,7 @@ unitTests =
         cardState card @?= Review
         cardStep card @?= Nothing
     , testCase "a card scheduled by a longer-stepped scheduler still graduates" $ do
-        let stale = (newCard t0) {cardStep = Just 5, cardMemory = Just (MemoryState 10 5)}
+        let stale = (newCard t0) {cardStep = Just 5, cardMemory = Just (MemoryState 10 5 8)}
             (card, _) = reviewCard defaultScheduler stale Good t0
         cardState card @?= Review
     , testCase "retrievability is unknown until the first review" $
@@ -173,8 +173,8 @@ properties =
                       _ -> cardStep card' /= Nothing
     , testProperty "a graduated interval respects the scheduler's bounds" $
         forAll genScheduler $ \sched ->
-          forAll genStability $ \s ->
-            let ivl = nextReviewInterval sched s
+          forAll genMemoryState $ \memory ->
+            let ivl = nextReviewInterval sched memory
              in counterexample (show ivl) $
                   ivl >= schedulerMinimumInterval sched
                     && ivl <= schedulerMaximumInterval sched
@@ -259,9 +259,11 @@ properties =
                     ]
                in counterexample (show states) $
                     all
-                      ( \(MemoryState s d) ->
+                      ( \(MemoryState s d sFast) ->
                           s >= stabilityMin
                             && s <= stabilityMax
+                            && sFast >= stabilityMin
+                            && sFast <= stabilityMax
                             && d >= difficultyMin
                             && d <= difficultyMax
                       )

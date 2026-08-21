@@ -1,6 +1,6 @@
 {-# LANGUAGE DerivingStrategies #-}
 
--- | The 35 weights of FSRS-7, and typed views onto the blocks they form.
+-- | The 34 weights of FSRS-7, and typed views onto the blocks they form.
 --
 -- FSRS-7 groups its weights like this:
 --
@@ -9,17 +9,17 @@
 -- +-----------+------------------------------------------------------------+
 -- | @w4..w6@  | difficulty                                                 |
 -- +-----------+------------------------------------------------------------+
--- | @w7..w15@ | stability update, long-term block                          |
+-- | @w7..w14@ | stability update, slow trace                               |
 -- +-----------+------------------------------------------------------------+
--- | @w16..w24@| stability update, short-term (same-day) block              |
+-- | @w15..w22@| stability update, fast trace                               |
 -- +-----------+------------------------------------------------------------+
--- | @w25,w26@ | the long-\/short-term transition function                   |
+-- | @w23..w30@| the two-component forgetting curve                         |
 -- +-----------+------------------------------------------------------------+
--- | @w27..w34@| the two-component forgetting curve                         |
+-- | @w31..w33@| how difficulty and stability modulate that curve           |
 -- +-----------+------------------------------------------------------------+
 --
 -- The two stability blocks have identical shapes, which is why
--- 'longTermWeights' and 'shortTermWeights' both produce a t'StabilityWeights'.
+-- 'slowTraceWeights' and 'fastTraceWeights' both produce a t'StabilityWeights'.
 module FSRS.Parameters
   ( -- * Parameters
     Parameters
@@ -33,6 +33,7 @@ module FSRS.Parameters
     -- * Validation
   , ParameterError (..)
   , parameterBounds
+  , orderingConstraints
   , validateParameters
 
     -- * Weight blocks
@@ -40,17 +41,14 @@ module FSRS.Parameters
   , initialDifficultyBase
   , initialDifficultyRate
   , difficultyDelta
-  , transitionRate
-  , transitionAmplitude
   , StabilityWeights (..)
-  , longTermWeights
-  , shortTermWeights
+  , slowTraceWeights
+  , fastTraceWeights
   , CurveWeights (..)
   , curveWeights
   ) where
 
 import Data.Array.Unboxed (UArray, bounds, elems, listArray, (!))
-import Data.Maybe (mapMaybe)
 
 import FSRS.Types (Rating, ratingToInt)
 
@@ -66,10 +64,11 @@ instance Show Parameters where
     showParen (d > 10) $
       showString "mkParameters " . showsPrec 11 (parametersToList p)
 
--- | @35@. FSRS-6 had 21 weights; FSRS-7 adds a second stability block, the
--- transition function and the six extra forgetting-curve weights.
+-- | @34@. FSRS-6 had 21 weights. FSRS-7 keeps two stability blocks of eight
+-- weights each — one per memory trace — and spends eleven on a forgetting
+-- curve that mixes the two traces and is modulated by difficulty.
 parameterCount :: Int
-parameterCount = 35
+parameterCount = 34
 
 -- | The 0-based weight at the given index. Indices outside
 -- @[0, 'parameterCount')@ are a programmer error and raise an exception.
@@ -89,57 +88,52 @@ parametersToList (Parameters a) = elems a
 -- | The default FSRS-7 parameters, obtained by the upstream authors through
 -- multi-user optimisation.
 --
--- These match @models\/fsrs_v7.py@ in
--- <https://github.com/open-spaced-repetition/srs-benchmark srs-benchmark>.
--- Note that the @Default Parameters@ section of that repository's README still
--- lists @1.15@ for @w15@ and @w24@; that block of the README has not been
--- updated since 2026-03-18, while the model was changed to @1.3@ three days
--- later. The values below follow the model.
+-- These are the @DEFAULT_PARAMETERS@ of the finished FSRS-7 reference
+-- implementation, <https://github.com/Expertium/fsrs-rs-speed-autoresearch>.
 defaultParameters :: Parameters
 defaultParameters = Parameters (listArray (0, parameterCount - 1) ws)
   where
     ws =
       [ -- Initial stability, indexed by rating - 1
-        0.041
-      , 2.4175
-      , 4.1283
-      , 11.9709
+        0.1104
+      , 2.2395
+      , 3.9221
+      , 11.7841
       , -- Difficulty
-        5.6385
-      , 0.4468
-      , 3.262
-      , -- Stability, long-term block
-        2.3054
-      , 0.1688
-      , 1.3325
-      , 0.3524
-      , 0.0049
-      , 0.7503
-      , 0.0896
-      , 0.6625
-      , 1.3
-      , -- Stability, short-term block
-        0.882
-      , 0.3072
-      , 3.5875
-      , 0.303
-      , 0.0107
-      , 0.2279
-      , 2.6413
-      , 0.5594
-      , 1.3
-      , -- Long-/short-term transition function
-        2.5
+        6.1686
+      , 0.6457
+      , 3.6807
+      , -- Stability, slow trace
+        1.9795
+      , 0.0
+      , 1.3826
+      , 0.7024
+      , 0.5999
+      , 0.8146
+      , 0.6398
       , 1.0
+      , -- Stability, fast trace
+        1.3207
+      , 0.6707
+      , 3.8668
+      , 0.4416
+      , 0.0934
+      , 1.8631
+      , 0.6162
+      , 1.0869
       , -- Forgetting curve
-        0.0723
-      , 0.1634
-      , 0.5
-      , 0.9555
-      , 0.2245
-      , 0.6232
-      , 0.1362
-      , 0.3862
+        0.1567
+      , 0.0801
+      , 0.2421
+      , 0.9464
+      , 0.1433
+      , 0.7145
+      , 0.0
+      , 0.5667
+      , -- Modulation of the curve by difficulty and stability
+        0.3734
+      , 0.5333
+      , 0.3048
       ]
 
 -- | Why a list of weights is not a valid parameter vector.
@@ -170,43 +164,44 @@ parameterBounds =
     (1.0, 10.0)
   , (0.001, 4.0)
   , (0.1, 4.0)
-  , -- Stability, long-term block
+  , -- Stability, slow trace
     (0.0, 4.0)
   , (0.0, 1.2)
   , (0.3, 3.0)
   , (0.01, 1.5)
-  , (0.001, 0.9)
   , (0.1, 1.0)
   , (0.0, 3.5)
   , (0.0, 1.0)
   , (1.0, 7.0)
-  , -- Stability, short-term block
+  , -- Stability, fast trace
     (0.0, 4.0)
   , (0.0, 2.0)
   , (0.5, 6.0)
   , (0.001, 1.5)
-  , (0.001, 2.0)
   , (0.001, 1.0)
   , (0.0, 5.0)
   , (0.0, 1.0)
   , (1.0, 7.0)
-  , -- Transition function
-    (2.5, 15.0)
-  , (0.0, 1.0)
   , -- Forgetting curve
     (0.01, 0.25)
   , (0.01, 0.95)
-  , (0.5, 0.85)
+  , (0.2, 0.85)
   , (0.5, 0.99)
   , (0.01, 1.0)
   , (0.1, 1.0)
   , (0.0, 0.9)
   , (0.1, 1.1)
+  , -- Modulation of the curve
+    (0.0, 1.0)
+  , (0.0, 0.6)
+  , (0.0, 0.6)
   ]
 
--- | Pairs @(i, j)@ for which @w[i] <= w[j]@ must hold.
+-- | Pairs @(i, j)@ for which @w[i] <= w[j]@ must hold: the initial stabilities
+-- rise with the rating, and the slow component of the forgetting curve starts
+-- above the fast one.
 orderingConstraints :: [(Int, Int)]
-orderingConstraints = [(0, 1), (1, 2), (2, 3), (27, 28), (29, 30)]
+orderingConstraints = [(0, 1), (1, 2), (2, 3), (25, 26)]
 
 -- | Every problem with a candidate weight list, or @[]@ if there is none.
 validateParameters :: [Double] -> [ParameterError]
@@ -220,10 +215,14 @@ validateParameters ws
       | isNaN w || isInfinite w = [ParameterNotFinite i w]
       | w < lo || w > hi = [ParameterOutOfBounds i w lo hi]
       | otherwise = []
-    orderErrors = mapMaybe checkOrder orderingConstraints
+    -- Only meaningful once every weight is known to be finite; otherwise a
+    -- NaN would be reported twice, once as itself and once as out of order.
+    orderErrors
+      | null boundErrors = concatMap checkOrder orderingConstraints
+      | otherwise = []
     checkOrder (i, j)
-      | wi <= wj = Nothing
-      | otherwise = Just (ParameterOutOfOrder i j wi wj)
+      | wi <= wj = []
+      | otherwise = [ParameterOutOfOrder i j wi wj]
       where
         wi = ws !! i
         wj = ws !! j
@@ -235,23 +234,23 @@ mkParameters ws = case validateParameters ws of
   errs -> Left errs
 
 -- | Build a parameter vector by pulling every weight into its valid range,
--- exactly as the upstream optimiser's clipper does: bounds first, in index
--- order, so that the ordering constraints are resolved against already-clamped
--- neighbours. Only a wrong number of weights can still fail.
+-- exactly as the upstream optimiser's clipper does: every weight is clamped to
+-- its own bounds first, and only then are the ordering constraints restored by
+-- raising the /larger/ index. Only a wrong number of weights can still fail.
 clampParameters :: [Double] -> Either [ParameterError] Parameters
 clampParameters ws
   | length ws /= parameterCount = Left [WrongParameterCount (length ws)]
-  | otherwise = Right (Parameters (listArray (0, parameterCount - 1) clamped))
+  | otherwise = Right (Parameters (listArray (0, parameterCount - 1) ordered))
   where
-    clamped = foldl step [] (zip3 [0 :: Int ..] ws parameterBounds)
-    -- `acc` is the already-clamped prefix, in order.
-    step acc (i, w, (lo, hi)) = acc <> [clamp lo' hi' w]
-      where
-        lo' = maximum (lo : [acc !! j | (j, k) <- orderingConstraints, k == i])
-        hi' = max lo' hi
-    clamp lo hi x
+    boxed = zipWith clampInto ws parameterBounds
+    clampInto x (lo, hi)
       | isNaN x = lo
       | otherwise = min hi (max lo x)
+    -- The constraints are listed in increasing order and chain through the
+    -- initial stabilities, so a single left-to-right pass settles them.
+    ordered = foldl raise boxed orderingConstraints
+    raise acc (i, j) = setAt j (max (acc !! j) (acc !! i)) acc
+    setAt i x xs = take i xs <> [x] <> drop (i + 1) xs
 
 -- | @w[rating - 1]@: the stability a card is born with after its first review.
 initialStabilityWeight :: Parameters -> Rating -> Double
@@ -269,34 +268,25 @@ initialDifficultyRate p = parameterAt p 5
 difficultyDelta :: Parameters -> Double
 difficultyDelta p = parameterAt p 6
 
--- | @w25@: how fast a review stops counting as same-day.
-transitionRate :: Parameters -> Double
-transitionRate p = parameterAt p 25
-
--- | @w26@: how much of the short-term behaviour applies at zero elapsed time.
-transitionAmplitude :: Parameters -> Double
-transitionAmplitude p = parameterAt p 26
-
--- | One of the two nine-weight blocks that drive the stability update.
+-- | One of the two eight-weight blocks that drive the stability update, one
+-- per memory trace.
 data StabilityWeights = StabilityWeights
   { swIncreaseBase :: !Double
-  -- ^ @w7@ \/ @w16@, used as @exp (base - 1.5)@.
+  -- ^ @w7@ \/ @w15@, used as @exp (base - 1.5)@.
   , swIncreaseStabilityExponent :: !Double
-  -- ^ @w8@ \/ @w17@.
+  -- ^ @w8@ \/ @w16@.
   , swIncreaseRetrievabilityFactor :: !Double
-  -- ^ @w9@ \/ @w18@.
+  -- ^ @w9@ \/ @w17@.
   , swFailureFactor :: !Double
-  -- ^ @w10@ \/ @w19@.
-  , swFailureDifficultyExponent :: !Double
-  -- ^ @w11@ \/ @w20@.
+  -- ^ @w10@ \/ @w18@.
   , swFailureStabilityExponent :: !Double
-  -- ^ @w12@ \/ @w21@.
+  -- ^ @w11@ \/ @w19@.
   , swFailureRetrievabilityFactor :: !Double
-  -- ^ @w13@ \/ @w22@.
+  -- ^ @w12@ \/ @w20@.
   , swHardPenalty :: !Double
-  -- ^ @w14@ \/ @w23@.
+  -- ^ @w13@ \/ @w21@.
   , swEasyBonus :: !Double
-  -- ^ @w15@ \/ @w24@.
+  -- ^ @w14@ \/ @w22@.
   }
   deriving stock (Eq, Show)
 
@@ -307,42 +297,57 @@ stabilityWeightsAt base p =
     , swIncreaseStabilityExponent = at 1
     , swIncreaseRetrievabilityFactor = at 2
     , swFailureFactor = at 3
-    , swFailureDifficultyExponent = at 4
-    , swFailureStabilityExponent = at 5
-    , swFailureRetrievabilityFactor = at 6
-    , swHardPenalty = at 7
-    , swEasyBonus = at 8
+    , swFailureStabilityExponent = at 4
+    , swFailureRetrievabilityFactor = at 5
+    , swHardPenalty = at 6
+    , swEasyBonus = at 7
     }
   where
     at k = parameterAt p (base + k)
 
--- | @w7..w15@: the block used for reviews separated by a real interval.
-longTermWeights :: Parameters -> StabilityWeights
-longTermWeights = stabilityWeightsAt 7
+-- | @w7..w14@: the block that updates the slow trace.
+slowTraceWeights :: Parameters -> StabilityWeights
+slowTraceWeights = stabilityWeightsAt 7
 
--- | @w16..w24@: the block used for same-day reviews.
-shortTermWeights :: Parameters -> StabilityWeights
-shortTermWeights = stabilityWeightsAt 16
+-- | @w15..w22@: the block that updates the fast trace.
+fastTraceWeights :: Parameters -> StabilityWeights
+fastTraceWeights = stabilityWeightsAt 15
 
--- | @w27..w34@: the mixture of two power laws that makes up the FSRS-7
--- forgetting curve.
+-- | @w23..w33@: the mixture of two power laws that makes up the FSRS-7
+-- forgetting curve, and the three weights that modulate it.
+--
+-- The last three are stored the way the reference stores them — shifted so
+-- that their range starts at zero — and the formulas in "FSRS.Algorithm"
+-- offset them back. The field documentation gives the offset each one carries.
 data CurveWeights = CurveWeights
-  { cwDecay1 :: !Double
-  -- ^ @negate w27@ — already carries the minus sign the formula wants.
+  { cwDecayBase1 :: !Double
+  -- ^ @w23@: sets the fast component's decay, which is also scaled by the
+  -- fast stability, so unlike every earlier version of FSRS the decay is not
+  -- a constant.
   , cwDecay2 :: !Double
-  -- ^ @negate w28@.
+  -- ^ @w24@: the slow component's decay magnitude.
   , cwBase1 :: !Double
-  -- ^ @w29@: the recall probability of the first component at @t == s@.
+  -- ^ @w25@: the fast component's recall probability at @t == s_fast@.
   , cwBase2 :: !Double
-  -- ^ @w30@: likewise for the second component.
+  -- ^ @w26@: likewise for the slow component at @t == s@.
   , cwWeight1 :: !Double
-  -- ^ @w31@.
+  -- ^ @w27@: how much the fast component counts in the mixture.
   , cwWeight2 :: !Double
-  -- ^ @w32@.
+  -- ^ @w28@: likewise for the slow component.
   , cwStabilityPower1 :: !Double
-  -- ^ @w33@; applied as @s ** negate cwStabilityPower1@.
+  -- ^ @w29@; applied as @s_fast ** negate cwStabilityPower1@.
   , cwStabilityPower2 :: !Double
-  -- ^ @w34@; applied as @s ** cwStabilityPower2@.
+  -- ^ @w30@; applied as @s ** cwStabilityPower2@.
+  , cwDifficultyWeight :: !Double
+  -- ^ @w31@; the mixture weight of the slow component is scaled by
+  -- @exp ((d - 5) * (cwDifficultyWeight - 0.5))@.
+  , cwDifficultyDecay :: !Double
+  -- ^ @w32@; the slow component sees time scaled by
+  -- @exp ((d - 5) * (cwDifficultyDecay - 0.3))@, so a hard card experiences
+  -- time faster while decaying with the same slope.
+  , cwStabilityDecay1 :: !Double
+  -- ^ @w33@; the fast component's decay is scaled by
+  -- @s_fast ** (cwStabilityDecay1 - 0.3)@.
   }
   deriving stock (Eq, Show)
 
@@ -350,12 +355,15 @@ data CurveWeights = CurveWeights
 curveWeights :: Parameters -> CurveWeights
 curveWeights p =
   CurveWeights
-    { cwDecay1 = negate (parameterAt p 27)
-    , cwDecay2 = negate (parameterAt p 28)
-    , cwBase1 = parameterAt p 29
-    , cwBase2 = parameterAt p 30
-    , cwWeight1 = parameterAt p 31
-    , cwWeight2 = parameterAt p 32
-    , cwStabilityPower1 = parameterAt p 33
-    , cwStabilityPower2 = parameterAt p 34
+    { cwDecayBase1 = parameterAt p 23
+    , cwDecay2 = parameterAt p 24
+    , cwBase1 = parameterAt p 25
+    , cwBase2 = parameterAt p 26
+    , cwWeight1 = parameterAt p 27
+    , cwWeight2 = parameterAt p 28
+    , cwStabilityPower1 = parameterAt p 29
+    , cwStabilityPower2 = parameterAt p 30
+    , cwDifficultyWeight = parameterAt p 31
+    , cwDifficultyDecay = parameterAt p 32
+    , cwStabilityDecay1 = parameterAt p 33
     }
