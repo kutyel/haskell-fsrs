@@ -1,12 +1,19 @@
 -- | Properties of the FSRS-7 model.
 --
 -- Most of these hold for every parameter vector inside the valid box, and are
--- generated that way. A few — the ones about how retrievability and intervals
--- respond to /stability/ — only hold for well-behaved parameters: the two
--- power laws of the FSRS-7 forgetting curve are re-weighted by stability, and
--- for adversarial weights the second component can pull retrievability
--- /down/ as stability grows. Those properties are therefore stated for
--- 'defaultParameters', and say so.
+-- generated that way. The ones about how retrievability and intervals respond
+-- to /stability/ or /difficulty/ are narrower, for two reasons, and each such
+-- property says which apply to it:
+--
+-- * The FSRS-7 forgetting curve re-weights its two components by stability, so
+--   for adversarial-but-in-bounds weights the slow component can pull
+--   retrievability /down/ as stability grows. Those properties are stated for
+--   'defaultParameters'.
+-- * Difficulty pulls the curve two ways — it speeds the slow component up, but
+--   also shifts mixture weight onto the fast one. At the trace ratio the model
+--   itself maintains the first effect wins; for an arbitrarily lopsided pair of
+--   traces neither does. Those properties are stated over
+--   'genNaturalMemoryState' / 'genGrowableState'.
 module Test.FSRS.Properties (tests) where
 
 import Test.Tasty (TestTree, testGroup)
@@ -29,12 +36,27 @@ tests =
     "properties"
     [ parameterProperties
     , curveProperties
+    , fastTraceProperties
     , intervalProperties
     , difficultyProperties
     , stabilityProperties
-    , transitionProperties
     , stateProperties
     ]
+
+-- | Grow both memory traces by the same factor, keeping their ratio — the
+-- meaningful way to ask what "more stable" does now that a card has two
+-- stabilities. The factor comes from 'genGrowableState', which guarantees
+-- neither trace saturates.
+scaleTraces :: Double -> MemoryState -> MemoryState
+scaleTraces k st =
+  st
+    { memoryStability = memoryStability st * k
+    , memoryStabilityFast = memoryStabilityFast st * k
+    }
+
+-- | The largest value 'retrievability' can take.
+retrievabilityCeiling :: Retrievability
+retrievabilityCeiling = 1 - retrievabilityFloor
 
 -- ---------------------------------------------------------------------------
 
@@ -46,6 +68,8 @@ parameterProperties =
         validateParameters (parametersToList defaultParameters) === []
     , testProperty "there are exactly parameterCount defaults" $
         length (parametersToList defaultParameters) === parameterCount
+    , testProperty "there is a bound for every weight" $
+        length parameterBounds === parameterCount
     , testProperty "mkParameters . parametersToList is the identity" $
         forAll genParameters $ \p ->
           mkParameters (parametersToList p) === Right p
@@ -69,6 +93,14 @@ parameterProperties =
     , testProperty "clampParameters keeps valid weights untouched" $
         forAll genParameters $ \p ->
           clampParameters (parametersToList p) === Right p
+    , testProperty "clampParameters settles the ordering constraints" $
+        forAll (vectorOf parameterCount (QC.choose (-1000, 1000))) $ \ws ->
+          case clampParameters ws of
+            Left errs -> counterexample (show errs) False
+            Right p ->
+              let at = parameterAt p
+               in counterexample (show p) $
+                    and [at i <= at j | (i, j) <- orderingConstraints]
     ]
 
 -- ---------------------------------------------------------------------------
@@ -77,48 +109,139 @@ curveProperties :: TestTree
 curveProperties =
   testGroup
     "forgetting curve"
-    [ testProperty "a card just reviewed is certain to be recalled" $
+    [ testProperty "a card just reviewed is as recallable as it gets" $
+        -- FSRS-7 rescales retrievability away from 1, so "certain" is the
+        -- ceiling rather than exactly 1.
         forAll genParameters $ \p ->
-          forAll genStability $ \s ->
-            retrievability p 0 s === 1
-    , testProperty "retrievability is a probability" $
+          forAll genMemoryState $ \st ->
+            counterexample (show (retrievability p 0 st)) $
+              approxEqual 1.0e-15 1.0e-15 (retrievability p 0 st) retrievabilityCeiling
+    , testProperty "retrievability stays inside the rescaled range" $
         forAll genParameters $ \p ->
           forAll genElapsedDays $ \t ->
-            forAll genStability $ \s ->
-              let r = retrievability p t s
-               in counterexample (show r) (r > 0 && r <= 1)
+            forAll genMemoryState $ \st ->
+              let r = retrievability p t st
+               in counterexample (show r) $
+                    r >= retrievabilityFloor && r <= retrievabilityCeiling
     , testProperty "retrievability decreases as time passes" $
         forAll genParameters $ \p ->
           forAll genElapsedDays $ \t1 ->
             forAll (QC.choose (1.0e-6, 5)) $ \gap ->
-              forAll genStability $ \s ->
-                let t2 = t1 + gap
-                    r1 = retrievability p t1 s
-                    r2 = retrievability p t2 s
-                 in counterexample (show (t1, t2, r1, r2)) (r2 <= r1 + 1.0e-15)
+              forAll genMemoryState $ \st ->
+                let r1 = retrievability p t1 st
+                    r2 = retrievability p (t1 + gap) st
+                 in counterexample (show (t1, r1, r2)) (r2 <= r1 + 1.0e-15)
+    , testProperty "a negative elapsed time reads as no time at all" $
+        forAll genParameters $ \p ->
+          forAll genMemoryState $ \st ->
+            forAll (QC.choose (-1000, -1.0e-9)) $ \t ->
+              retrievability p t st === retrievability p 0 st
     , testProperty "the derivative is never positive" $
         forAll genParameters $ \p ->
           forAll genElapsedDays $ \t ->
-            forAll genStability $ \s ->
-              let d = retrievabilityDerivative p t s
+            forAll genMemoryState $ \st ->
+              let d = retrievabilityDerivative p t st
                in counterexample (show d) (d <= 0)
     , testProperty "the derivative matches a finite difference" $
         forAll genParameters $ \p ->
           forAll (QC.choose (0.5, 50)) $ \t ->
-            forAll (QC.choose (1, 500)) $ \s ->
+            forAll genMemoryState $ \st ->
               let h = 1.0e-6 * t
-                  numeric = (retrievability p (t + h) s - retrievability p (t - h) s) / (2 * h)
-                  exact = retrievabilityDerivative p t s
+                  numeric =
+                    (retrievability p (t + h) st - retrievability p (t - h) st) / (2 * h)
+                  exact = retrievabilityDerivative p t st
                in counterexample (show (numeric, exact)) $
                     approxEqual 1.0e-7 1.0e-5 numeric exact
+    , testProperty "with the default weights, difficulty never helps recall" $
+        -- Difficulty pulls two ways: it speeds the slow component up (good for
+        -- this property) but also shifts mixture weight onto the fast one
+        -- (bad). At the trace ratio the model maintains the first wins; for an
+        -- arbitrarily lopsided pair of traces neither does, which is why this
+        -- is stated over 'genNaturalMemoryState'.
+        forAll genElapsedDays $ \t ->
+          forAll genNaturalMemoryState $ \st ->
+            forAll (QC.choose (difficultyMin, difficultyMax)) $ \d1 ->
+              forAll (QC.choose (difficultyMin, difficultyMax)) $ \d2 ->
+                let r1 = retrievability defaultParameters t st {memoryDifficulty = min d1 d2}
+                    r2 = retrievability defaultParameters t st {memoryDifficulty = max d1 d2}
+                 in counterexample (show (d1, d2, r1, r2)) (r2 <= r1 + 1.0e-15)
     , testProperty "with the default weights, more stability means more recall" $
         forAll genElapsedDays $ \t ->
-          forAll genStability $ \s1 ->
-            forAll (QC.choose (1.0e-6, 5)) $ \growth ->
-              let s2 = min stabilityMax (s1 * exp growth)
-                  r1 = retrievability defaultParameters t s1
-                  r2 = retrievability defaultParameters t s2
-               in counterexample (show (s1, s2, r1, r2)) (r2 >= r1)
+          forAll genGrowableState $ \(st, growth) ->
+            let st' = scaleTraces growth st
+                r1 = retrievability defaultParameters t st
+                r2 = retrievability defaultParameters t st'
+             in counterexample (show (st, st', r1, r2)) (r2 >= r1 - 1.0e-15)
+    ]
+
+-- ---------------------------------------------------------------------------
+
+fastTraceProperties :: TestTree
+fastTraceProperties =
+  testGroup
+    "fast trace"
+    [ testProperty "the fast trace's own recall is a probability" $
+        forAll genParameters $ \p ->
+          forAll genElapsedDays $ \t ->
+            forAll genStability $ \s ->
+              let r = fastTraceRetrievability p t s
+               in counterexample (show r) (r > 0 && r <= 1)
+    , testProperty "it is exactly 1 at no elapsed time" $
+        -- Unlike the mixture, this component is not rescaled.
+        forAll genParameters $ \p ->
+          forAll genStability $ \s ->
+            fastTraceRetrievability p 0 s === 1
+    , testProperty "it decreases as time passes" $
+        forAll genParameters $ \p ->
+          forAll genElapsedDays $ \t1 ->
+            forAll (QC.choose (1.0e-6, 5)) $ \gap ->
+              forAll genStability $ \s ->
+                let r1 = fastTraceRetrievability p t1 s
+                    r2 = fastTraceRetrievability p (t1 + gap) s
+                 in counterexample (show (r1, r2)) (r2 <= r1 + 1.0e-15)
+    , testProperty "a lapse leaves the fast trace below the slow one" $
+        -- The post-lapse cap is what stops a forgotten card from keeping a
+        -- large short-term boost. It is applied before the final clamp, so at
+        -- the very bottom of the range the floor wins — as it does upstream.
+        forAll genParameters $ \p ->
+          forAll genMemoryState $ \st ->
+            forAll genElapsedDays $ \t ->
+              let after = nextMemoryState p (Just st) t Again
+                  cap = max stabilityMin (fastTraceRatio * memoryStability after)
+               in counterexample (show (after, cap)) $
+                    memoryStabilityFast after <= cap + 1.0e-12
+    , testProperty "the slow trace is the slow block applied to itself" $
+        forAll genParameters $ \p ->
+          forAll genMemoryState $ \st ->
+            forAll genElapsedDays $ \t ->
+              forAll genRating $ \rating ->
+                let r = retrievability p t st
+                    expected =
+                      stabilityAfterReview
+                        (slowTraceWeights p)
+                        (memoryStability st)
+                        (memoryDifficulty st)
+                        r
+                        rating
+                    (slow, _) = nextStability p st t rating
+                 in counterexample (show (expected, slow)) $
+                      approxEqual 1.0e-12 1.0e-12 slow expected
+    , testProperty "the fast trace reads its own recall, not the mixture" $
+        forAll genParameters $ \p ->
+          forAll genMemoryState $ \st ->
+            forAll genElapsedDays $ \t ->
+              forAll (QC.elements [Hard, Good, Easy]) $ \rating ->
+                let rFast = fastTraceRetrievability p t (memoryStabilityFast st)
+                    expected =
+                      stabilityAfterReview
+                        (fastTraceWeights p)
+                        (memoryStabilityFast st)
+                        (memoryDifficulty st)
+                        rFast
+                        rating
+                    (_, fast) = nextStability p st t rating
+                 in counterexample (show (expected, fast)) $
+                      approxEqual 1.0e-12 1.0e-12 fast expected
     ]
 
 -- ---------------------------------------------------------------------------
@@ -130,40 +253,41 @@ intervalProperties =
     [ testProperty "the answer is always a legal interval" $
         forAll genParameters $ \p ->
           forAll genDesiredRetention $ \dr ->
-            forAll genStability $ \s ->
-              let t = nextIntervalDays p dr s
+            forAll genMemoryState $ \st ->
+              let t = nextIntervalDays p dr st
                in counterexample (show t) (t >= minimumIntervalDays && t <= maximumIntervalDays)
     , testProperty "waiting that long really does land on the desired retention" $
         forAll genParameters $ \p ->
           forAll genDesiredRetention $ \dr ->
-            forAll genStability $ \s ->
-              let t = nextIntervalDays p dr s
-                  r = retrievability p t s
+            forAll genMemoryState $ \st ->
+              let t = nextIntervalDays p dr st
+                  r = retrievability p t st
                in -- Saturated answers cannot hit the target and do not claim to.
                   t > minimumIntervalDays && t < maximumIntervalDays ==>
                     counterexample (show (t, r, dr)) (approxEqual 1.0e-9 1.0e-9 r dr)
     , testProperty "asking for more retention never buys a longer interval" $
         forAll genParameters $ \p ->
-          forAll genStability $ \s ->
+          forAll genMemoryState $ \st ->
             forAll genDesiredRetention $ \dr1 ->
               forAll (QC.choose (1.0e-6, 0.2)) $ \bump ->
                 let dr2 = min 0.999 (dr1 + bump)
-                    t1 = nextIntervalDays p dr1 s
-                    t2 = nextIntervalDays p dr2 s
+                    t1 = nextIntervalDays p dr1 st
+                    t2 = nextIntervalDays p dr2 st
                  in counterexample (show (dr1, dr2, t1, t2)) (t2 <= t1 * (1 + 1.0e-9))
     , testProperty "with the default weights, more stability means a longer interval" $
+        -- Stated over 'genGrowableState' for the same reason as the curve's
+        -- monotonicity above.
         forAll genDesiredRetention $ \dr ->
-          forAll genStability $ \s1 ->
-            forAll (QC.choose (1.0e-6, 5)) $ \growth ->
-              let s2 = min stabilityMax (s1 * exp growth)
-                  t1 = nextIntervalDays defaultParameters dr s1
-                  t2 = nextIntervalDays defaultParameters dr s2
-               in counterexample (show (s1, s2, t1, t2)) (t2 >= t1 * (1 - 1.0e-9))
+          forAll genGrowableState $ \(st, growth) ->
+            let st' = scaleTraces growth st
+                t1 = nextIntervalDays defaultParameters dr st
+                t2 = nextIntervalDays defaultParameters dr st'
+             in counterexample (show (st, st', t1, t2)) (t2 >= t1 * (1 - 1.0e-9))
     , testProperty "an impossible retention saturates instead of diverging" $
         forAll genParameters $ \p ->
-          forAll genStability $ \s ->
-            counterexample "retention 1" (nextIntervalDays p 1 s == minimumIntervalDays)
-              QC..&&. counterexample "retention 0" (nextIntervalDays p 0 s == maximumIntervalDays)
+          forAll genMemoryState $ \st ->
+            counterexample "retention 1" (nextIntervalDays p 1 st == minimumIntervalDays)
+              QC..&&. counterexample "retention 0" (nextIntervalDays p 0 st == maximumIntervalDays)
     ]
 
 -- ---------------------------------------------------------------------------
@@ -180,14 +304,33 @@ difficultyProperties =
     , testProperty "difficulty stays in range" $
         forAll genParameters $ \p ->
           forAll genDifficulty $ \d ->
-            forAll genRating $ \rating ->
-              let d' = nextDifficulty p d rating
-               in counterexample (show d') (d' >= difficultyMin && d' <= difficultyMax)
-    , testProperty "a better rating never makes a card harder" $
+            forAll genRetrievability $ \r ->
+              forAll genRating $ \rating ->
+                let d' = nextDifficulty p d r rating
+                 in counterexample (show d') (d' >= difficultyMin && d' <= difficultyMax)
+    , testProperty "among the passing grades, a better rating never makes a card harder" $
         forAll genParameters $ \p ->
           forAll genDifficulty $ \d ->
-            let ds = map (nextDifficulty p d) allRatings
-             in counterexample (show ds) (nonIncreasing ds)
+            forAll genRetrievability $ \r ->
+              let ds = map (nextDifficulty p d r) [Hard, Good, Easy]
+               in counterexample (show ds) (nonIncreasing ds)
+    , testProperty "a surprising lapse is the harshest answer of all" $
+        -- FSRS-7 weights a lapse's step by `r + 0.1`, so a lapse only
+        -- outweighs a Hard once the model expected the card to be recalled.
+        -- Below that the weighting deliberately softens it.
+        forAll genParameters $ \p ->
+          forAll genDifficulty $ \d ->
+            forAll (QC.choose (0.4, 1.0)) $ \r ->
+              let ds = map (nextDifficulty p d r) allRatings
+               in counterexample (show ds) (nonIncreasing ds)
+    , testProperty "a less surprising lapse is a gentler lapse" $
+        forAll genParameters $ \p ->
+          forAll genDifficulty $ \d ->
+            forAll genRetrievability $ \r1 ->
+              forAll genRetrievability $ \r2 ->
+                let lo = nextDifficulty p d (min r1 r2) Again
+                    hi = nextDifficulty p d (max r1 r2) Again
+                 in counterexample (show (r1, r2, lo, hi)) (hi >= lo - 1.0e-12)
     , testProperty "an easier first answer means an easier card" $
         forAll genParameters $ \p ->
           counterexample
@@ -195,8 +338,8 @@ difficultyProperties =
             (nonIncreasing (map (initialDifficulty p) allRatings))
     , testProperty "difficulty stays in range over a long history" $
         forAll genParameters $ \p ->
-          forAll (vectorOf 200 genRating) $ \ratings ->
-            let ds = scanl (nextDifficulty p) 5 ratings
+          forAll (vectorOf 200 ((,) <$> genRetrievability <*> genRating)) $ \steps ->
+            let ds = scanl (\d (r, rating) -> nextDifficulty p d r rating) 5 steps
              in counterexample (show (minimum ds, maximum ds)) $
                   all (\d -> d >= difficultyMin && d <= difficultyMax) ds
     ]
@@ -207,13 +350,15 @@ stabilityProperties :: TestTree
 stabilityProperties =
   testGroup
     "stability"
-    [ testProperty "stability stays in range" $
+    [ testProperty "both traces stay in range" $
         forAll genParameters $ \p ->
           forAll genMemoryState $ \st ->
             forAll genElapsedDays $ \t ->
               forAll genRating $ \rating ->
-                let s = memoryStability (nextMemoryState p (Just st) t rating)
-                 in counterexample (show s) (s >= stabilityMin && s <= stabilityMax)
+                let after = nextMemoryState p (Just st) t rating
+                 in counterexample (show after) $
+                      inStabilityRange (memoryStability after)
+                        && inStabilityRange (memoryStabilityFast after)
     , testProperty "a better rating never means less stability" $
         forAll genParameters $ \p ->
           forAll genMemoryState $ \st ->
@@ -235,60 +380,24 @@ stabilityProperties =
               let before = memoryStability st
                   after = memoryStability (nextMemoryState p (Just st) t Again)
                in counterexample (show (before, after)) (after <= before * (1 + 1.0e-12))
-    , testProperty "the two blocks bracket the blended result" $
+    , testProperty "post-lapse stability does not depend on difficulty" $
+        -- The finished model ablated the d ** -fail_d_exp factor, so a lapse's
+        -- stability is difficulty-free. Only the sinc branch reads difficulty,
+        -- and Again never takes it.
         forAll genParameters $ \p ->
-          forAll genMemoryState $ \st ->
-            forAll genElapsedDays $ \t ->
-              forAll genRating $ \rating ->
-                let r = retrievability p t (memoryStability st)
-                    long = stabilityAfterReview (longTermWeights p) st r rating
-                    short = stabilityAfterReview (shortTermWeights p) st r rating
-                    blended = nextStability p st t rating
-                 in counterexample (show (short, blended, long)) $
-                      blended >= min short long - 1.0e-9
-                        && blended <= max short long + 1.0e-9
-    , testProperty "at zero elapsed time the blend is the short-term block" $
-        -- Only when the transition amplitude is exactly 1 — which is the
-        -- default, and the upper bound of w26.
-        forAll (withFullAmplitude <$> genParameters) $ \p ->
-          forAll genMemoryState $ \st ->
-            forAll genRating $ \rating ->
-              let r = retrievability p 0 (memoryStability st)
-                  short = stabilityAfterReview (shortTermWeights p) st r rating
-               in counterexample (show (short, nextStability p st 0 rating)) $
-                    approxEqual 1.0e-12 1.0e-12 (nextStability p st 0 rating) short
+          forAll genStability $ \s ->
+            forAll genRetrievability $ \r ->
+              forAll genDifficulty $ \d1 ->
+                forAll genDifficulty $ \d2 ->
+                  let f d = stabilityAfterReview (slowTraceWeights p) s d r Again
+                   in counterexample (show (f d1, f d2)) (f d1 === f d2)
     , testProperty "the initial stability is the matching weight" $
         forAll genParameters $ \p ->
           forAll genRating $ \rating ->
             initialStability p rating === parameterAt p (ratingToInt rating - 1)
     ]
-
--- ---------------------------------------------------------------------------
-
-transitionProperties :: TestTree
-transitionProperties =
-  testGroup
-    "long-/short-term transition"
-    [ testProperty "the coefficient is a weight in [0, 1]" $
-        forAll genParameters $ \p ->
-          forAll genElapsedDays $ \t ->
-            let c = transitionCoefficient p t
-             in counterexample (show c) (c >= 0 && c <= 1)
-    , testProperty "the coefficient grows with the gap" $
-        forAll genParameters $ \p ->
-          forAll genElapsedDays $ \t1 ->
-            forAll (QC.choose (1.0e-6, 10)) $ \gap ->
-              let c1 = transitionCoefficient p t1
-                  c2 = transitionCoefficient p (t1 + gap)
-               in counterexample (show (c1, c2)) (c2 >= c1 - 1.0e-15)
-    , testProperty "a same-instant review is purely short-term" $
-        forAll genParameters $ \p ->
-          transitionCoefficient p 0 === 1 - transitionAmplitude p
-    , testProperty "a distant review is purely long-term" $
-        forAll genParameters $ \p ->
-          counterexample (show (transitionCoefficient p 3650)) $
-            approxEqual 1.0e-9 0 (transitionCoefficient p 3650) 1
-    ]
+  where
+    inStabilityRange s = s >= stabilityMin && s <= stabilityMax
 
 -- ---------------------------------------------------------------------------
 
@@ -300,8 +409,15 @@ stateProperties =
         forAll genParameters $ \p ->
           forAll genElapsedDays $ \t ->
             forAll genRating $ \rating ->
-              nextMemoryState p Nothing t rating
-                === MemoryState (initialStability p rating) (initialDifficulty p rating)
+              nextMemoryState p Nothing t rating === initialMemoryState p rating
+    , testProperty "a new card's fast trace is a fraction of its slow one" $
+        forAll genParameters $ \p ->
+          forAll genRating $ \rating ->
+            let st = initialMemoryState p rating
+             in counterexample (show st) $
+                  approxEqual 1.0e-12 1.0e-12
+                    (memoryStabilityFast st)
+                    (fastTraceRatio * memoryStability st)
     , testProperty "the elapsed time of a first review is ignored" $
         forAll genParameters $ \p ->
           forAll genElapsedDays $ \t1 ->
@@ -323,10 +439,12 @@ stateProperties =
           forAll genReviewHistory $ \history ->
             case replayReviews p history of
               Nothing -> QC.property (null history)
-              Just (MemoryState s d) ->
-                counterexample (show (s, d)) $
+              Just (MemoryState s d sFast) ->
+                counterexample (show (s, d, sFast)) $
                   s >= stabilityMin
                     && s <= stabilityMax
+                    && sFast >= stabilityMin
+                    && sFast <= stabilityMax
                     && d >= difficultyMin
                     && d <= difficultyMax
     , testProperty "the state is finite, however long the history" $
@@ -334,22 +452,13 @@ stateProperties =
           forAll (vectorOf 100 ((,) <$> genElapsedDays <*> genRating)) $ \history ->
             case replayReviews p history of
               Nothing -> counterexample "unexpected Nothing" False
-              Just (MemoryState s d) ->
-                counterexample (show (s, d)) $
-                  not (isNaN s) && not (isInfinite s) && not (isNaN d) && not (isInfinite d)
+              Just (MemoryState s d sFast) ->
+                counterexample (show (s, d, sFast)) (all finite [s, d, sFast])
     ]
+  where
+    finite x = not (isNaN x) && not (isInfinite x)
 
 -- ---------------------------------------------------------------------------
-
--- | Pin @w26@ to its upper bound, so a same-instant review is purely
--- short-term.
-withFullAmplitude :: Parameters -> Parameters
-withFullAmplitude p =
-  case clampParameters (setAt 26 1 (parametersToList p)) of
-    Right p' -> p'
-    Left errs -> error (show errs)
-  where
-    setAt i x xs = take i xs <> [x] <> drop (i + 1) xs
 
 nonDecreasing :: [Double] -> Bool
 nonDecreasing xs = and (zipWith (<=) xs (drop 1 xs))

@@ -14,7 +14,7 @@
 --
 -- * Elapsed time is measured in fractional days rather than truncated to whole
 --   days, and it is fed to the model directly. There is no same-day special
---   case, because 'FSRS.Algorithm.transitionCoefficient' already is one.
+--   case, because FSRS-7's fast memory trace already is one.
 -- * Scheduled intervals are not rounded to whole days. Set
 --   'schedulerMinimumInterval' to @1@ (the default) to keep review-queue
 --   intervals at a day or more anyway, or lower it to let FSRS-7 schedule
@@ -61,7 +61,6 @@ import FSRS.Types
   , MemoryState (..)
   , Rating (..)
   , Retrievability
-  , Stability
   , allRatings
   )
 
@@ -131,15 +130,19 @@ defaultScheduler =
     minutes :: Integer -> NominalDiffTime
     minutes n = fromInteger (n * 60)
 
--- | The interval a graduated card of the given stability earns, clamped to the
+-- | The interval a graduated card in the given state earns, clamped to the
 -- scheduler's interval bounds.
-nextReviewInterval :: Scheduler -> Stability -> Days
-nextReviewInterval sched stability =
+--
+-- This takes a whole t'MemoryState' rather than a stability, because the
+-- FSRS-7 forgetting curve is a mixture of both memory traces and is shaped by
+-- the difficulty too.
+nextReviewInterval :: Scheduler -> MemoryState -> Days
+nextReviewInterval sched memory =
   clampTo (schedulerMinimumInterval sched) (schedulerMaximumInterval sched) $
     nextIntervalDays
       (schedulerParameters sched)
       (schedulerDesiredRetention sched)
-      stability
+      memory
 
 -- | What happened in a single review.
 data ReviewLog = ReviewLog
@@ -219,7 +222,7 @@ schedule sample sched card rating memory = case cardState card of
   where
     graduate = (Review, Nothing, daysToDiffTime fuzzed)
       where
-        plain = nextReviewInterval sched (memoryStability memory)
+        plain = nextReviewInterval sched memory
         fuzzed = maybe plain (\u -> fuzzInterval sched u plain) sample
 
     current = max 0 (fromMaybe 0 (cardStep card))
@@ -257,7 +260,7 @@ cardRetrievability sched card now = do
   memory <- cardMemory card
   previous <- cardLastReview card
   let elapsed = max 0 (realToFrac (diffUTCTime now previous) / 86400)
-  pure (retrievability (schedulerParameters sched) elapsed (memoryStability memory))
+  pure (retrievability (schedulerParameters sched) elapsed memory)
 
 -- | The interval each of the four ratings would earn, without reviewing.
 -- Handy for showing the four buttons' answers in a UI.

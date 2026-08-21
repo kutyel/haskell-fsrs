@@ -3,7 +3,7 @@ cabal-version:      2.2
 name:               haskell-fsrs
 -- The major version tracks the algorithm version, as py-fsrs and fsrs-rs do:
 -- 7.x.y implements FSRS-7.
-version:            7.0.0
+version:            7.1.0
 synopsis:           FSRS-7, the Free Spaced Repetition Scheduler
 description:
   A Haskell implementation of FSRS-7, the seventh version of the Free Spaced
@@ -11,9 +11,13 @@ description:
   forget a flashcard, so it can be shown to you just before that happens.
   .
   The model itself lives in "FSRS.Algorithm" and is a direct transcription of
-  the reference implementation used by the upstream benchmark. A card
-  scheduler built on top of it — learning steps, due dates, lapses, fuzz —
-  lives in "FSRS.Scheduler". Import "FSRS" for everything at once.
+  the finished FSRS-7 reference implementation. A card scheduler built on top
+  of it — learning steps, due dates, lapses, fuzz — lives in
+  "FSRS.Scheduler". Import "FSRS" for everything at once.
+  .
+  FSRS-7 has 34 weights and tracks two memory traces per card; see the
+  changelog if you are upgrading from 7.0.0, which implemented an earlier
+  35-weight draft.
 
 homepage:           https://github.com/kutyel/haskell-fsrs#readme
 bug-reports:        https://github.com/kutyel/haskell-fsrs/issues
