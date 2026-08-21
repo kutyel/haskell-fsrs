@@ -225,20 +225,20 @@ def test_post_lapse_stability_ignores_difficulty():
 def test_a_lapse_pulls_the_fast_trace_under_the_slow_one():
     for w in parameter_sets(40, seed=16):
         for state, dt in sample_states(seed=17):
-            new_s, _, new_s_fast = step(w, state, dt, 1)
+            new_s, _, new_s_short = step(w, state, dt, 1)
             # The cap is applied before the final clamp, so at the very bottom
             # of the range the floor wins.
             cap = max(STABILITY_MIN, FAST_TRACE_RATIO * new_s)
-            assert new_s_fast <= cap + 1e-12, (new_s_fast, cap)
+            assert new_s_short <= cap + 1e-12, (new_s_short, cap)
 
 
 def test_the_state_stays_in_range():
     for w in parameter_sets(40, seed=18):
         for state, dt in sample_states(seed=19):
             for g in RATINGS:
-                new_s, new_d, new_s_fast = step(w, state, dt, g)
+                new_s, new_d, new_s_short = step(w, state, dt, g)
                 assert STABILITY_MIN <= new_s <= STABILITY_MAX, new_s
-                assert STABILITY_MIN <= new_s_fast <= STABILITY_MAX, new_s_fast
+                assert STABILITY_MIN <= new_s_short <= STABILITY_MAX, new_s_short
                 assert MIN_DIFFICULTY <= new_d <= MAX_DIFFICULTY, new_d
         for g in RATINGS:
             first_s, first_d, first_s_fast = initial_state(w, g)

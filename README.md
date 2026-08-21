@@ -115,12 +115,6 @@ implementation is the Rust model the algorithm's author signed off on:
 (`fsrs-rs/src/model.rs`, `PARAM_LEN = 34`), upstreamed into `fsrs-rs` in
 [PR #426](https://github.com/open-spaced-repetition/fsrs-rs/pull/426).
 
-Note that `models/fsrs_v7.py` in
-[`srs-benchmark`](https://github.com/open-spaced-repetition/srs-benchmark) is
-**not** the reference: it still carries an earlier 35-weight, single-trace draft
-of FSRS-7, because the benchmark had not been updated when the algorithm was
-finalised. Versions of this package before 7.1.0 followed that draft.
-
 Two things are worth knowing about the weights:
 
 - Indices 31–33 follow the reference's all-positive storage convention: they

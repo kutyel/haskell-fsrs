@@ -12,11 +12,6 @@ and its scalar port in the fsrs-rs pull request that upstreams it:
     https://github.com/open-spaced-repetition/fsrs-rs/pull/426
     src/model_v7.rs, src/parameter_clipper_v7.rs
 
-Note that `srs-benchmark`'s `models/fsrs_v7.py` is *not* the reference any
-more: it is still the older 35-parameter single-trace draft, because the
-benchmark had not been updated when FSRS-7 was finalised. The Rust model above
-is what "FSRS-7" now means.
-
 The reference is written with tensors; this file reproduces the exact same
 scalar arithmetic with the standard library only, so that it can be used to
 generate golden vectors for the Haskell port without pulling in torch.
@@ -297,15 +292,15 @@ def next_state(w, state, delta_t, rating):
     s, d, s_fast = state
 
     r = forgetting_curve(w, delta_t, state)
-    new_s_slow = stability_after_review(w, s, d, r, rating, SLOW_TRACE_BASE)
+    new_s_long = stability_after_review(w, s, d, r, rating, SLOW_TRACE_BASE)
 
     r_fast = fast_component_recall(w, delta_t, s_fast)
-    new_s_fast = stability_after_review(w, s_fast, d, r_fast, rating, FAST_TRACE_BASE)
+    new_s_short = stability_after_review(w, s_fast, d, r_fast, rating, FAST_TRACE_BASE)
     if rating == 1:
-        new_s_fast = min(new_s_fast, FAST_TRACE_RATIO * new_s_slow)
+        new_s_short = min(new_s_short, FAST_TRACE_RATIO * new_s_long)
 
     new_d = next_difficulty(w, d, rating, r)
-    return (new_s_slow, new_d, new_s_fast)
+    return (new_s_long, new_d, new_s_short)
 
 
 # --------------------------------------------------------------------------

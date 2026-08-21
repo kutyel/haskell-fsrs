@@ -90,11 +90,6 @@ parametersToList (Parameters a) = elems a
 --
 -- These are the @DEFAULT_PARAMETERS@ of the finished FSRS-7 reference
 -- implementation, <https://github.com/Expertium/fsrs-rs-speed-autoresearch>.
--- Note that @models\/fsrs_v7.py@ in
--- <https://github.com/open-spaced-repetition/srs-benchmark srs-benchmark> is
--- /not/ the reference any more: it still carries the older 35-weight
--- single-trace draft, because the benchmark had not been updated when FSRS-7
--- was finalised.
 defaultParameters :: Parameters
 defaultParameters = Parameters (listArray (0, parameterCount - 1) ws)
   where
